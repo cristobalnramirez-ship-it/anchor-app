@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="styles/global.css">
+  <title>ANCHOR</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="../node_modules/react/umd/react.development.js"></script>
+  <script src="../node_modules/react-dom/umd/react-dom.development.js"></script>
+  <script src="../node_modules/@babel/standalone/babel.min.js"></script>
+  <script type="text/babel">
+
+// ── Helpers ──
+
+function parseAnsiStrip(text) {
+  return text
+    .replace(/\r/g, '')
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .replace(/\[\/?\w+[\s\w]*\]/g, '')
+    .replace(/\u2026/g, '')   // strip ellipsis from Rich truncation
+    .replace(/\u2019/g, "'"); // smart quote
+}
+
+// ── ErrorRegister ──
+
+function ErrorRegister({ stderr }) {
+  const [open, setOpen] = React.useState(false);
+  if (!stderr) return null;
+  return (
+    <div className="error-register">
+      <div className="error-register__header" onClick={() => setOpen(!open)}>
+        <span>STDERR</span>
+        <span>{open ? '[-]' : '[+]'}</span>
+      </div>
+      {open && <div className="error-register__body">{stderr}</div>}
+    </div>
+  );
+}
+
+// ── Shared EditableTaskRow ──
+
+const ALL_TAGS = ['deep_work', 'admin', 'meeting', 'non_negotiable', 'exam'];
+const ALL_STATUSES = ['pending', 'in_progress', 'blocked', 'done', 'slipped', 'rolling', 'critical'];
+
+function EditableTaskRow({ task, onDone, onUpdate, animState }) {
+  const [editing, setEditing] = React.useState(false);
+  const [fields, setFields] = React.useState({});
+
+  const startEdit = () => {
+    setFields({
+      name: task.name.trim(),
+      due: task.due !== '-' ? task.due : '',
+      hrs: task.hrs || '2',
+      tag: task.tag || 'deep_work',
+      status: task.status || 'pending',
+    });
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    const args = ['edit', task.id];
+    if (fields.name !== task.name.trim()) args.push('--name', fields.name);
+    if (fields.due && fields.due !== task.due) args.push('--due', fields.due);
+    if (fields.hrs !== task.hrs) args.push('--hours', fields.hrs);
+    if (fields.tag !== task.tag) args.push('--tag', fields.tag);
+    if (fields.status !== task.status) args.push('--status', fields.status);
+
+    if (args.length > 2) {
+      const res = await window.anchor.run(args);
+      if (onUpdate) onUpdate();
+    }
+    setEditing(false);
+  };
+
+  const cancelEdit = () => setEditing(false);
+
+  const handleKey = (e) => {
+    if (e.key === 'Enter') saveEdit();
+    if (e.key === 'Escape') cancelEdit();
+  };
+
+  // Editing mode
+  if (editing) {
+    return (
+      <div className="task-row task-row--editing">
+        <div className="inline-edit">
+          <div className="inline-edit__field">
+            <span className="inline-edit__label">Name</span>
+            <input className="inline-edit__input inline-edit__input--name"
+              value={fields.name} onChange={e => setFields({...fields, name: e.target.value})}
+              onKeyDown={handleKey} autoFocus />
+          </div>
+          <div className="inline-edit__field">
+            <span className="inline-edit__label">Due</span>
+            <input className="inline-edit__input inline-edit__input--due"
+              value={fields.due} onChange={e => setFields({...fields, due: e.target.value})}
+              onKeyDown={handleKey} placeholder="YYYY-MM-DD" />
+          </div>
+          <div className="inline-edit__field">
+            <span className="inline-edit__label">Hours</span>
+            <input className="inline-edit__input inline-edit__input--hours" type="number" step="0.5" min="0.5"
+              value={fields.hrs} onChange={e => setFields({...fields, hrs: e.target.value})}
+              onKeyDown={handleKey} />
+          </div>
+          <div className="inline-edit__field">
+            <span className="inline-edit__label">Tag</span>
+            <select className="inline-edit__input" value={fields.tag}
+              onChange={e => setFields({...fields, tag: e.target.value})}>
+              {ALL_TAGS.map(t => <option key={t} value={t}>{t.replace('_',' ')}</option>)}
+            </select>
+          </div>
+          <div className="inline-edit__field">
+            <span className="inline-edit__label">Status</span>
+            <select className="inline-edit__input" value={fields.status}
+              onChange={e => setFields({...fields, status: e.target.value})}>
+              {ALL_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div className="inline-edit__actions">
+            <button className="btn btn--turquoise btn--small" onClick={saveEdit}>Save</button>
+            <button className="btn btn--small" style={{borderColor:'var(--accent-bone)',color:'var(--accent-bone)'}} onClick={cancelEdit}>Cancel</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Display mode
+  const isAnimating = animState && animState.taskId === task.id;
+  let rowClass = 'task-row';
+  if (isAnimating && animState.phase === 'flash') rowClass += ' task-row--flash';
+  if (isAnimating && animState.phase === 'collapse') rowClass += ' task-row--collapsing';
+
+  return (
+    <div className={rowClass} style={{position:'relative'}}>
+      {isAnimating && animState.phase === 'slide' && <div className="done-bullet-anim"></div>}
+      <div className={'task-row__bullet task-row__bullet--' + (task.status || 'pending').replace(/\s/g,'')}></div>
+      <div className="task-row__info">
+        <div className="task-row__name task-row__name--clickable" onClick={startEdit}>
+          {task.name.trim()}
+        </div>
+        <div className="task-row__meta task-row__meta--clickable">
+          <span onClick={startEdit}>{task.due !== '-' ? task.due : 'rolling'}</span>
+          {' \u00b7 '}
+          <span onClick={startEdit}>{task.left}</span>
+          {' \u00b7 '}
+          <span onClick={startEdit}>{task.hrs}h</span>
+          {' \u00b7 '}
+          <span onClick={startEdit}>{task.tag}</span>
+          {task.urg && <span> {'\u00b7'} urg {task.urg}</span>}
+        </div>
+      </div>
+      <div className="task-row__actions">
+        {task.status !== 'done' && !isAnimating && onDone && (
+          <button className="btn btn--turquoise btn--small" onClick={() => onDone(task.id)}>Done</button>
+        )}
+        <button className="btn btn--small" style={{borderColor:'var(--accent-bone)',color:'var(--accent-bone)'}} onClick={startEdit}>Edit</button>
+      </div>
+    </div>
+  );
+}
+
+// ── Today ──
+
+function parseTodayOutput(raw) {
+  const lines = raw.split('\n');
+  const result = { guardian: [], critical: [], overdue: [], dueWeek: [], slipped: [], blocks: [], nonNeg: [], summary: '' };
+  let section = '';
+  for (const rawLine of lines) {
+    const line = parseAnsiStrip(rawLine).trim();
+    if (!line) continue;
+    if (line.includes('DUE WITHIN 48 HOURS')) { section = 'guardian'; continue; }
+    if (line.startsWith('---')) { section = ''; continue; }
+    if (line.includes('CRITICAL')) { section = 'critical'; continue; }
+    if (line.includes('OVERDUE')) { section = 'overdue'; continue; }
+    if (line.includes('DUE THIS WEEK')) { section = 'dueWeek'; continue; }
+    if (line.includes('SLIPPED')) { section = 'slipped'; continue; }
+    if (line.includes('SUGGESTED TIME BLOCKS')) { section = 'blocks'; continue; }
+    if (line.includes('NON-NEGOTIABLES')) { section = 'nonNeg'; continue; }
+    if (line.includes('Standup written')) continue;
+    if (line.includes('anchor') && line.includes('Available')) { result.summary = line; continue; }
+    if (line.startsWith('Time') || line.startsWith('=')) continue;
+    if (section === 'guardian' && line.startsWith('-')) {
+      const noLate = line.includes('NO LATE');
+      const text = line.replace(/^-\s*/, '').replace(/NO LATE/, '').trim();
+      result.guardian.push({ text, noLate });
+    } else if (section === 'critical' && line.startsWith('!')) {
+      result.critical.push(line.replace(/^!\s*/, ''));
+    } else if (section === 'overdue' && line.startsWith('!')) {
+      result.overdue.push(line.replace(/^!\s*/, ''));
+    } else if (section === 'dueWeek' && line.startsWith('>')) {
+      result.dueWeek.push(line.replace(/^>\s*/, ''));
+    } else if (section === 'slipped' && line.startsWith('~')) {
+      result.slipped.push(line.replace(/^~\s*/, ''));
+    } else if (section === 'nonNeg' && line.startsWith('-')) {
+      result.nonNeg.push(line.replace(/^-\s*/, ''));
+    } else if (section === 'blocks') {
+      const m = line.match(/\[([^\]]+)\]\s+(.+?)\s{2,}(\S+)\s+(\S+)/);
+      if (m) result.blocks.push({ time: m[1], name: m[2].trim(), tag: m[3], hours: m[4] });
+    }
+  }
+  return result;
+}
+
+function parseLsOutput(raw) {
+  const lines = raw.split('\n');
+  const tasks = [];
+
+  // Detect column positions from header line
+  const headerLine = lines.find(l => parseAnsiStrip(l).trim().startsWith('ID'));
+  if (!headerLine) return tasks;
+
+  const hdr = parseAnsiStrip(headerLine);
+  // Find start positions of each column by header keywords
+  const cols = {};
+  for (const key of ['ID', 'Name', 'Due', 'Left', 'Hrs', 'Tag', 'Status', 'Urg']) {
+    const idx = hdr.indexOf(key);
+    if (idx !== -1) cols[key] = idx;
+  }
+  if (!cols.ID && cols.ID !== 0) return tasks;
+
+  const colKeys = Object.keys(cols);
+  const colStarts = Object.values(cols);
+
+  function extractField(line, i) {
+    const start = colStarts[i];
+    const end = i < colStarts.length - 1 ? colStarts[i + 1] : line.length;
+    return (line.substring(start, end) || '').trim();
+  }
+
+  // Skip header + separator lines
+  for (const rawLine of lines) {
+    const line = parseAnsiStrip(rawLine);
+    if (!line.trim() || line.includes('───') || line.includes('---') || line.trim().startsWith('ID')) continue;
+
+    const id = extractField(line, 0);
+    if (!id) continue;
+
+    const name = extractField(line, 1);
+    const due = extractField(line, 2);
+    const left = extractField(line, 3);
+    const hrs = extractField(line, 4);
+    const tag = extractField(line, 5);
+    const status = extractField(line, 6);
+    const urg = extractField(line, 7);
+
+    if (id && name) {
+      tasks.push({ id, name, due: due || '-', left, hrs, tag, status, urg });
+    }
+  }
+  return tasks;
+}
+
+function Today() {
+  const [data, setData] = React.useState(null);
+  const [tasks, setTasks] = React.useState([]);
+  const [stderr, setStderr] = React.useState('');
+  const [loading, setLoading] = React.useState(true);
+  // Animation state: { taskId, phase: 'flash'|'slide'|'collapse'|'toast'|null, task }
+  const [anim, setAnim] = React.useState(null);
+  const [completedToday, setCompletedToday] = React.useState([]);
+  const [showCompleted, setShowCompleted] = React.useState(false);
+  const undoRef = React.useRef(false);
+  const timerRef = React.useRef(null);
+
+  const load = async () => {
+    setLoading(true);
+    const [todayRes, lsRes] = await Promise.all([window.anchor.run(['today']), window.anchor.run(['ls'])]);
+    setData(parseTodayOutput(todayRes.stdout));
+    setTasks(parseLsOutput(lsRes.stdout));
+    setStderr([todayRes.stderr, lsRes.stderr].filter(Boolean).join('\n'));
+    setLoading(false);
+  };
+  React.useEffect(() => { load(); }, []);
+
+  const markDone = (taskId) => {
+    const task = tasks.find(t => t.id === taskId);
+    if (!task) return;
+    undoRef.current = false;
+
+    // Phase 1: flash
+    setAnim({ taskId, phase: 'flash', task });
+    setTimeout(() => {
+      // Phase 2: bullet slide
+      setAnim({ taskId, phase: 'slide', task });
+      setTimeout(() => {
+        // Phase 3: collapse
+        setAnim({ taskId, phase: 'collapse', task });
+        setTimeout(() => {
+          // Phase 4: toast — remove from active list visually
+          setTasks(prev => prev.filter(t => t.id !== taskId));
+          setAnim({ taskId, phase: 'toast', task });
+
+          // Start 2s timer — commit or undo
+          timerRef.current = setTimeout(async () => {
+            if (!undoRef.current) {
+              // Commit to disk
+              await window.anchor.run(['done', taskId]);
+              const now = new Date();
+              const timeStr = now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0');
+              setCompletedToday(prev => [...prev, { ...task, completedAt: timeStr }]);
+            }
+            setAnim(null);
+          }, 2000);
+        }, 300);
+      }, 250);
+    }, 150);
+  };
+
+  const handleUndo = () => {
+    undoRef.current = true;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const task = anim?.task;
+    if (task) {
+      setTasks(prev => [...prev, task]);
+    }
+    setAnim(null);
+  };
+
+  const hardUndo = async (task) => {
+    // Reverse a committed done — use edit to set status back to pending
+    await window.anchor.run(['edit', task.id, '--status', 'pending']);
+    setCompletedToday(prev => prev.filter(c => c.id !== task.id));
+    load();
+  };
+
+  if (loading) return <div className="loading">Loading...</div>;
+
+  const Bullet = ({color}) => <span style={{display:'inline-block',width:8,height:8,background:color,marginRight:12,verticalAlign:'middle',flexShrink:0}}></span>;
+
+  return (
+    <div>
+      {/* Guardian — full bleed */}
+      {data.guardian.length > 0 && (
+        <div className="register register--guardian">
+          <div className="register__header" style={{color:'var(--accent-cream)'}}>!! Due Within 48 Hours</div>
+          <div className="register__body">
+            {data.guardian.map((g, i) => (
+              <div key={i} style={{padding:'4px 0',color:g.noLate?'var(--critical)':'var(--accent-ochre)',fontWeight:g.noLate?700:400}}>
+                <Bullet color={g.noLate?'var(--critical)':'var(--accent-ochre)'} />
+                {g.text}{g.noLate && <span style={{marginLeft:8,fontSize:10,letterSpacing:'0.15em'}}>NO LATE</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {/* Summary register */}
+      {data.summary && (
+        <div className="register">
+          <div className="register__body" style={{padding:'12px 16px'}}>
+            <span style={{fontSize:11,color:'var(--accent-bone)',letterSpacing:'0.15em'}}>{data.summary}</span>
+          </div>
+        </div>
+      )}
+      {/* Time Blocks */}
+      {data.blocks.length > 0 && (
+        <div className="register">
+          <div className="register__header">Time Blocks</div>
+          <div className="register__body">
+            <div className="timeline">
+              {data.blocks.map((b, i) => (
+                <div key={i} className={`timeline__block timeline__block--${b.tag}`}>
+                  <div className="timeline__block-time">{b.time}</div>
+                  <div className="timeline__block-name">{b.name}</div>
+                  <div className="timeline__block-hours">{b.hours}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Critical — only if Guardian is NOT showing */}
+      {data.guardian.length === 0 && data.critical.length > 0 && (
+        <div className="register register--critical">
+          <div className="register__header" style={{color:'var(--critical)'}}>Critical</div>
+          <div className="register__body">
+            {data.critical.map((c, i) => (
+              <div key={i} style={{color:'var(--critical)',padding:'4px 0',fontSize:12}}>
+                <Bullet color="var(--critical)" />{c}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {/* Active Tasks */}
+      <div className="register">
+        <div className="register__header">Active Tasks</div>
+        <div className="register__body">
+          {tasks.length === 0 && !anim && (
+            <div className="empty-register">
+              <div className="empty-register__bg"></div>
+              <span style={{position:'relative',zIndex:1,fontSize:11,letterSpacing:'0.2em',color:'var(--accent-bone)',textTransform:'uppercase'}}>No Active Tasks</span>
+            </div>
+          )}
+          {tasks.map(t => (
+            <EditableTaskRow key={t.id} task={t} onDone={markDone} onUpdate={load} animState={anim} />
+          ))}
+        </div>
+      </div>
+      {/* Non-negotiables */}
+      {data.nonNeg.length > 0 && (
+        <div className="register">
+          <div className="register__header" style={{color:'var(--accent-cream)'}}>Non-Negotiables</div>
+          <div className="register__body">
+            {data.nonNeg.map((n, i) => (
+              <div key={i} style={{padding:'4px 0',fontSize:12,color:'var(--accent-cream)'}}>
+                <Bullet color="var(--accent-cream)" />{n}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {/* Completed Today */}
+      {completedToday.length > 0 && (
+        <div className="completed-today">
+          <div className="completed-today__header" onClick={() => setShowCompleted(!showCompleted)}>
+            <span>Completed Today [{completedToday.length}]</span>
+            <span>{showCompleted ? '[-]' : '[+]'}</span>
+          </div>
+          {showCompleted && (
+            <div className="completed-today__body">
+              {completedToday.map((c, i) => (
+                <div className="completed-today__row" key={i}>
+                  <span style={{width:8,height:8,background:'var(--accent-turquoise)',display:'inline-block',flexShrink:0}}></span>
+                  <span>{c.name}</span>
+                  <span style={{fontSize:10,opacity:0.6}}>{c.completedAt}</span>
+                  <button className="completed-today__undo" onClick={() => hardUndo(c)}>Undo</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {/* Toast */}
+      {anim && anim.phase === 'toast' && (
+        <div className="toast">
+          <span className="toast__text">Marked Done</span>
+          <button className="toast__undo" onClick={handleUndo}>Undo</button>
+        </div>
+      )}
+      <ErrorRegister stderr={stderr} />
+    </div>
+  );
+}
+
+// ── Week ──
+
+function Week() {
+  const [raw, setRaw] = React.useState('');
+  const [tasks, setTasks] = React.useState([]);
+  const [stderr, setStderr] = React.useState('');
+  const [loading, setLoading] = React.useState(true);
+  const load = async () => {
+    setLoading(true);
+    const [weekRes, lsRes] = await Promise.all([window.anchor.run(['week']), window.anchor.run(['ls', '--all'])]);
+    setRaw(weekRes.stdout);
+    setTasks(parseLsOutput(lsRes.stdout));
+    setStderr([weekRes.stderr, lsRes.stderr].filter(Boolean).join('\n'));
+    setLoading(false);
+  };
+  React.useEffect(() => { load(); }, []);
+  if (loading) return <div className="loading">Loading...</div>;
+  const lines = raw.split('\n');
+  const sections = { completed: [], slipped: [], crunch: [] };
+  let section = '';
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\x1b\[[0-9;]*m/g, '').replace(/\[\/?\w+[\s\w]*\]/g, '').trim();
+    if (!line) continue;
+    if (line.includes('COMPLETED THIS WEEK')) { section = 'completed'; continue; }
+    if (line.includes('SLIPPED THIS WEEK')) { section = 'slipped'; continue; }
+    if (line.includes('UPCOMING')) { section = 'upcoming'; continue; }
+    if (line.includes('CRUNCH DETECTION')) { section = 'crunch'; continue; }
+    if (line.startsWith('Task') || line.startsWith('---') || line.startsWith('=')) continue;
+    if (section && section !== 'upcoming' && line.length > 1) sections[section].push(line);
+  }
+  // Active tasks for the upcoming section (editable)
+  const activeTasks = tasks.filter(t => t.status !== 'done');
+  const Bullet = ({color}) => <span style={{display:'inline-block',width:8,height:8,background:color,marginRight:12,verticalAlign:'middle'}}></span>;
+  return (
+    <div>
+      <div className="register">
+        <div className="register__header" style={{color:'var(--accent-turquoise)'}}>Completed This Week</div>
+        <div className="register__body">
+          {sections.completed.length===0
+            ? <div className="empty-register"><div className="empty-register__bg"></div><span style={{position:'relative',zIndex:1,fontSize:11,letterSpacing:'0.2em',color:'var(--accent-bone)',textTransform:'uppercase'}}>None This Week</span></div>
+            : sections.completed.map((c,i)=><div key={i} style={{padding:'4px 0',color:'var(--accent-turquoise)',opacity:0.7}}><Bullet color="var(--accent-turquoise)" />{c.replace(/^>\s*/,'')}</div>)}
+        </div>
+      </div>
+      {sections.slipped.length > 0 && (
+        <div className="register">
+          <div className="register__header" style={{color:'var(--accent-ochre)'}}>Slipped This Week</div>
+          <div className="register__body">
+            {sections.slipped.map((s,i)=><div key={i} style={{padding:'4px 0',color:'var(--accent-ochre)',fontSize:12}}><Bullet color="var(--accent-ochre)" />{s.replace(/^~\s*/,'')}</div>)}
+          </div>
+        </div>
+      )}
+      <div className="register">
+        <div className="register__header">Upcoming (14 days)</div>
+        <div className="register__body">
+          {activeTasks.length === 0
+            ? <div className="empty-register"><div className="empty-register__bg"></div><span style={{position:'relative',zIndex:1,fontSize:11,letterSpacing:'0.2em',color:'var(--accent-bone)',textTransform:'uppercase'}}>Nothing Upcoming</span></div>
+            : activeTasks.map(t => <EditableTaskRow key={t.id} task={t} onUpdate={load} />)}
+        </div>
+      </div>
+      <div className="register">
+        <div className="register__header">Crunch Detection</div>
+        <div className="register__body">
+          {sections.crunch.map((c,i)=>{
+            const isCrunch = c.startsWith('!');
+            return <div key={i} className={isCrunch?'week-day week-day--crunch':''} style={{padding:'4px 0',fontSize:12,color:isCrunch?'var(--accent-ochre)':'var(--accent-turquoise)'}}>
+              {c.replace(/^!\s*/,'')}
+            </div>;
+          })}
+        </div>
+      </div>
+      <ErrorRegister stderr={stderr} />
+    </div>
+  );
+}
+
+// ── AddTask ──
+
+const TAGS = ['deep_work', 'admin', 'meeting', 'non_negotiable', 'exam'];
+
+function AddTask({ onAdded }) {
+  const [name, setName] = React.useState('');
+  const [due, setDue] = React.useState('');
+  const [hours, setHours] = React.useState('2');
+  const [tag, setTag] = React.useState('deep_work');
+  const [notes, setNotes] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
+  const [result, setResult] = React.useState(null);
+  const [stderr, setStderr] = React.useState('');
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setSubmitting(true); setResult(null);
+    const args = ['add', name.trim()];
+    if (due.trim()) args.push('--due', due.trim()); else args.push('--due', 'none');
+    args.push('--hours', hours || '2', '--tag', tag);
+    if (notes.trim()) args.push('--notes', notes.trim());
+    const res = await window.anchor.run(args);
+    setSubmitting(false); setStderr(res.stderr);
+    if (res.code === 0) {
+      setResult({ ok: true, msg: res.stdout.trim() });
+      setName(''); setDue(''); setHours('2'); setNotes('');
+      setTimeout(() => onAdded && onAdded(), 800);
+    } else {
+      setResult({ ok: false, msg: res.stdout.trim() || res.stderr.trim() });
+    }
+  };
+  return (
+    <div>
+      <div className="register register--cornered">
+        <div className="register__header">Inscribe New Deadline</div>
+        <div className="register__body">
+          <form onSubmit={submit}>
+            <div className="form-group">
+              <label className="form-label">Task Name</label>
+              <input className="input" type="text" value={name} onChange={e=>setName(e.target.value)} placeholder="Ch 6 first draft" autoFocus />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Due Date</label>
+              <input className="input" type="text" value={due} onChange={e=>setDue(e.target.value)} placeholder="2026-04-20 or 'next thursday' or blank for rolling" />
+            </div>
+            <div style={{display:'flex',gap:16}}>
+              <div className="form-group" style={{flex:1}}>
+                <label className="form-label">Hours Estimate</label>
+                <input className="input" type="number" step="0.5" min="0.5" value={hours} onChange={e=>setHours(e.target.value)} />
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Tag</label>
+              <div className="tag-group">
+                {TAGS.map(t=><button key={t} type="button" className={`tag-btn tag-btn--${t} ${tag===t?'tag-btn--active':''}`} onClick={()=>setTag(t)}>{t.replace('_',' ')}</button>)}
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Notes</label>
+              <input className="input" type="text" value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Optional notes" />
+            </div>
+            <hr className="divider" />
+            <button type="submit" className="btn btn--full" disabled={submitting||!name.trim()}>{submitting?'Inscribing...':'Inscribe'}</button>
+          </form>
+          {result && <div style={{marginTop:16,padding:12,fontSize:12,color:result.ok?'var(--accent-turquoise)':'var(--critical)',border:`1px solid ${result.ok?'var(--accent-turquoise)':'var(--critical)'}`}}>{result.msg}</div>}
+        </div>
+      </div>
+      <ErrorRegister stderr={stderr} />
+    </div>
+  );
+}
+
+// ── Block ──
+
+function Block() {
+  const [hours, setHours] = React.useState(6);
+  const [blocks, setBlocks] = React.useState([]);
+  const [stderr, setStderr] = React.useState('');
+  const [loading, setLoading] = React.useState(false);
+  const generate = async () => {
+    setLoading(true);
+    const res = await window.anchor.run(['block', '--hours', String(hours)]);
+    setStderr(res.stderr);
+    const parsed = [];
+    for (const rawLine of res.stdout.split('\n')) {
+      const line = rawLine.replace(/\x1b\[[0-9;]*m/g, '').replace(/\[\/?\w+[\s\w]*\]/g, '').trim();
+      const m = line.match(/^(\S+-\S+)\s+(.+?)\s{2,}(\S+)\s+(\S+h)\s+(\S+)$/);
+      if (m) { parsed.push({time:m[1],name:m[2].trim(),tag:m[3],hours:m[4],urg:m[5]}); continue; }
+      const nn = line.match(/^\[(\w+)\]\s+(.+?)\s{2,}(\S+)\s+(\S+h)/);
+      if (nn) parsed.push({time:nn[1],name:nn[2].trim(),tag:nn[3],hours:nn[4],urg:'-'});
+    }
+    setBlocks(parsed);
+    setLoading(false);
+  };
+  React.useEffect(() => { generate(); }, []);
+  const tagColor = (t) => t==='deep_work'?'var(--accent-turquoise)':t==='admin'?'var(--accent-ochre)':t==='non_negotiable'?'var(--accent-cream)':t==='exam'?'var(--critical)':'var(--accent-bone)';
+  return (
+    <div>
+      <div className="register register--cornered">
+        <div className="register__header">Allocate</div>
+        <div className="register__body">
+          <div className="form-group">
+            <label className="form-label">Available Hours</label>
+            <div className="slider-segmented">
+              <input type="range" min="1" max="14" step="0.5" value={hours} onChange={e=>setHours(parseFloat(e.target.value))} />
+              <span className="slider-segmented__value">{hours}h</span>
+            </div>
+          </div>
+          <button className="btn btn--full" onClick={generate} disabled={loading}>{loading?'Allocating...':'Allocate'}</button>
+        </div>
+      </div>
+      {blocks.length > 0 && (
+        <div className="register">
+          <div className="register__header">Schedule</div>
+          <div className="register__body">
+            <div className="timeline">
+              {blocks.map((b,i)=><div key={i} className={`timeline__block timeline__block--${b.tag}`}>
+                <div className="timeline__block-time">{b.time}</div>
+                <div className="timeline__block-name">{b.name}</div>
+                <div className="timeline__block-hours">{b.hours}</div>
+              </div>)}
+            </div>
+            <div style={{marginTop:16}}>
+              {blocks.map((b,i)=><div className="task-row" key={i}>
+                <div style={{width:8,height:8,flexShrink:0,background:tagColor(b.tag)}}></div>
+                <div className="task-row__info">
+                  <div className="task-row__name">{b.name}</div>
+                  <div className="task-row__meta">{b.time} &middot; {b.hours} &middot; {b.tag}</div>
+                </div>
+                <div style={{fontSize:11,color:'var(--accent-bone)'}}>urg {b.urg}</div>
+              </div>)}
+            </div>
+          </div>
+        </div>
+      )}
+      <ErrorRegister stderr={stderr} />
+    </div>
+  );
+}
+
+// ── Context ──
+
+function Context() {
+  const [text, setText] = React.useState('');
+  const [stderr, setStderr] = React.useState('');
+  const [loading, setLoading] = React.useState(true);
+  const [copied, setCopied] = React.useState(false);
+  React.useEffect(() => {
+    (async () => { const res = await window.anchor.run(['context']); setText(res.stdout); setStderr(res.stderr); setLoading(false); })();
+  }, []);
+  const copyAll = async () => {
+    try { await navigator.clipboard.writeText(text); } catch(e) {
+      const ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+    }
+    setCopied(true); setTimeout(()=>setCopied(false),2000);
+  };
+  if (loading) return <div className="loading">Loading...</div>;
+  return (
+    <div>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'16px 16px 0'}}>
+        <span style={{fontSize:11,color:'var(--accent-bone)',letterSpacing:'0.15em',textTransform:'uppercase'}}>Context Export</span>
+        <button className="btn btn--small" onClick={copyAll}>{copied?'Copied':'Copy All'}</button>
+      </div>
+      <div className="context-box">{text}</div>
+      <ErrorRegister stderr={stderr} />
+    </div>
+  );
+}
+
+// ── Ingest ──
+
+const INGEST_TAGS = ['deep_work', 'admin', 'meeting', 'non_negotiable', 'exam'];
+
+function Ingest({ onDone }) {
+  const [dragActive, setDragActive] = React.useState(false);
+  const [scanning, setScanning] = React.useState(false);
+  const [fileName, setFileName] = React.useState('');
+  const [candidates, setCandidates] = React.useState([]); // {type, date, context, status, name, hours, tag, ...recurring fields}
+  const [stderr, setStderr] = React.useState('');
+  const [inscribing, setInscribing] = React.useState(false);
+  const [result, setResult] = React.useState(null);
+
+  const scanFile = async (filePath) => {
+    setScanning(true);
+    setResult(null);
+    setCandidates([]);
+    setFileName(filePath.split(/[/\\]/).pop());
+    const res = await window.anchor.run(['ingest', filePath, '--scan']);
+    setStderr(res.stderr);
+    setScanning(false);
+    if (res.code !== 0) {
+      setResult({ ok: false, msg: res.stderr || 'Scan failed' });
+      return;
+    }
+    try {
+      const data = JSON.parse(res.stdout);
+      if (data.error) {
+        setResult({ ok: false, msg: data.error });
+        return;
+      }
+      let idx = 0;
+      const items = [];
+      // One-time candidates
+      for (const c of (data.candidates || [])) {
+        items.push({
+          ...c,
+          idx: idx++,
+          itemType: 'one_time',
+          status: 'pending',
+          editing: false,
+          name: c.name || (c.context || '').slice(0, 60),
+          hours: c.hours || '2',
+          tag: c.tag || 'deep_work',
+        });
+      }
+      // Recurring candidates
+      for (const r of (data.recurring || [])) {
+        items.push({
+          ...r,
+          idx: idx++,
+          itemType: 'recurring',
+          status: 'pending',
+          editing: false,
+          date: r.day || '',
+        });
+      }
+      setCandidates(items);
+    } catch (e) {
+      setResult({ ok: false, msg: 'Failed to parse scan output' });
+    }
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    const files = e.dataTransfer.files;
+    if (files.length > 0) {
+      scanFile(files[0].path);
+    }
+  };
+
+  const handleDragOver = (e) => { e.preventDefault(); e.stopPropagation(); setDragActive(true); };
+  const handleDragLeave = (e) => { e.preventDefault(); e.stopPropagation(); setDragActive(false); };
+
+  const handleSelectFile = async () => {
+    const filePath = await window.anchor.selectFile();
+    if (filePath) scanFile(filePath);
+  };
+
+  const updateCandidate = (idx, updates) => {
+    setCandidates(prev => prev.map(c => c.idx === idx ? { ...c, ...updates } : c));
+  };
+
+  const acceptCount = candidates.filter(c => c.status === 'accepted').length;
+
+  // placeholder_inscribe
+  // placeholder_inscribe
+  const inscribeAll = async () => {
+    const toAdd = candidates.filter(c => c.status === 'accepted');
+    if (toAdd.length === 0) return;
+    setInscribing(true);
+    let added = 0;
+    let recAdded = 0;
+    let errors = [];
+
+    // One-time deadlines via anchor add
+    for (const c of toAdd.filter(c => c.itemType !== 'recurring')) {
+      const res = await window.anchor.run([
+        'add', c.name,
+        '--due', c.date,
+        '--hours', c.hours || '2',
+        '--tag', c.tag || 'deep_work',
+      ]);
+      if (res.code === 0) {
+        added++;
+        updateCandidate(c.idx, { status: 'done' });
+      } else {
+        errors.push(c.name + ': ' + (res.stderr || res.stdout));
+      }
+    }
+
+    // Recurring deadlines — batch write via Python
+    const recItems = toAdd.filter(c => c.itemType === 'recurring');
+    if (recItems.length > 0) {
+      const entries = recItems.map(c => ({
+        name: c.name,
+        frequency: c.frequency || 'weekly',
+        day: c.day || c.date || 'monday',
+        time: c.time || '23:59',
+        tag: c.tag || 'deep_work',
+        no_late: !!c.no_late,
+      }));
+      const script = "import yaml,pathlib,json,sys;p=pathlib.Path.home()/'.anchor'/'deadlines.yaml';d=yaml.safe_load(p.read_text());d.setdefault('recurring',[]).extend(json.loads(sys.argv[1]));p.write_text(yaml.dump(d,default_flow_style=False,sort_keys=False));print('ok')";
+      const res = await window.anchor.runPython(script, JSON.stringify(entries));
+      if (res.code === 0) {
+        recAdded = recItems.length;
+        for (const c of recItems) updateCandidate(c.idx, { status: 'done' });
+      } else {
+        errors.push('Recurring write failed: ' + res.stderr);
+      }
+    }
+
+    setInscribing(false);
+    const parts = [];
+    if (added > 0) parts.push(added + ' deadlines');
+    if (recAdded > 0) parts.push(recAdded + ' recurring');
+    if (errors.length > 0) {
+      setResult({ ok: false, msg: 'Added ' + parts.join(' + ') + ', ' + errors.length + ' failed' });
+    } else {
+      setResult({ ok: true, msg: 'Inscribed ' + parts.join(' + ') + ' from ' + fileName });
+      if (onDone) setTimeout(function() { onDone(); }, 1200);
+    }
+  };
+
+
+
+  return (
+    <div>
+      {/* Drop zone */}
+      {candidates.length === 0 && !scanning && (
+        <div>
+          <div
+            className={`dropzone ${dragActive ? 'dropzone--active' : ''}`}
+            onDrop={handleDrop}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onClick={handleSelectFile}
+          >
+            <div className="dropzone__label">Drop Syllabus Here</div>
+            <div className="dropzone__sub">.pdf &middot; .docx &middot; .md &middot; .txt</div>
+          </div>
+          <div style={{textAlign:'center', marginTop:16}}>
+            <button className="btn" onClick={handleSelectFile}>Select File</button>
+          </div>
+        </div>
+      )}
+
+      {/* Scanning */}
+      {scanning && <div className="loading">Scanning {fileName}...</div>}
+
+      {/* Candidates */}
+      {candidates.length > 0 && (
+        <div>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'16px 16px 0'}}>
+            <span style={{fontSize:11,color:'var(--accent-bone)',letterSpacing:'0.15em',textTransform:'uppercase'}}>
+              {fileName} -- {candidates.length} candidates
+            </span>
+            <button className="btn btn--small" onClick={() => { setCandidates([]); setFileName(''); setResult(null); }}>
+              New File
+            </button>
+          </div>
+
+          <div style={{display:'flex',gap:8,padding:'0 16px 12px'}}>
+            <button className="btn btn--turquoise btn--small" onClick={() => setCandidates(prev => prev.map(c => c.status === 'pending' ? {...c, status: 'accepted'} : c))}>Accept All</button>
+            <button className="btn btn--small" style={{borderColor:'var(--accent-bone)',color:'var(--accent-bone)'}} onClick={() => setCandidates(prev => prev.map(c => c.status === 'pending' ? {...c, status: 'skipped'} : c))}>Skip All</button>
+            <button className="btn btn--small" style={{borderColor:'var(--accent-bone)',color:'var(--accent-bone)'}} onClick={() => setCandidates(prev => prev.map(c => ({...c, status: 'pending', editing: false})))}>Reset</button>
+          </div>
+
+          {/* Inscribe button - top position */}
+          {acceptCount > 0 && (
+            <div style={{padding:'0 16px 12px'}}>
+              <button className="btn btn--full" onClick={inscribeAll} disabled={inscribing}>
+                {inscribing ? 'Inscribing...' : 'Inscribe All (' + acceptCount + ')'}
+              </button>
+            </div>
+          )}
+
+          <div className="register">
+            <div className="register__header">Review Candidates</div>
+            <div className="register__body">
+              {candidates.map(c => (
+                <div key={c.idx} className={`candidate-row ${c.status === 'done' ? 'candidate-row--accepted' : ''} ${c.status === 'skipped' ? 'candidate-row--skipped' : ''}`}>
+                  <div className="candidate-row__date">
+                    {c.itemType === 'recurring'
+                      ? <><span style={{color:'var(--accent-cream)',fontSize:10,letterSpacing:'0.1em'}}>RECURRING</span><br/>{c.day || c.date}</>
+                      : c.date}
+                  </div>
+                  <div style={{flex:1,minWidth:0}}>
+                    <div className="candidate-row__context">
+                      {c.itemType === 'recurring'
+                        ? <>{c.name} <span style={{color:'var(--accent-bone)',fontSize:10}}>({c.frequency} {c.time})</span></>
+                        : (c.context || c.name)}
+                    </div>
+                    {c.editing && (
+                      <div className="candidate-row__edit">
+                        <input
+                          className="input input--name"
+                          value={c.name}
+                          onChange={e => updateCandidate(c.idx, { name: e.target.value })}
+                          placeholder="Task name"
+                        />
+                        <input
+                          className="input input--hours"
+                          type="number"
+                          step="0.5"
+                          min="0.5"
+                          value={c.hours}
+                          onChange={e => updateCandidate(c.idx, { hours: e.target.value })}
+                          placeholder="Hrs"
+                        />
+                        <div className="tag-group">
+                          {INGEST_TAGS.map(t => (
+                            <button
+                              key={t}
+                              type="button"
+                              className={`tag-btn tag-btn--${t} ${c.tag === t ? 'tag-btn--active' : ''}`}
+                              onClick={() => updateCandidate(c.idx, { tag: t })}
+                              style={{fontSize:9,padding:'2px 6px'}}
+                            >
+                              {t.replace('_',' ')}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="candidate-row__actions">
+                    {c.status === 'pending' && (
+                      <>
+                        <button className="btn btn--turquoise btn--small" onClick={() => updateCandidate(c.idx, { status: 'accepted' })}>Y</button>
+                        <button className="btn btn--small" style={{borderColor:'var(--accent-bone)',color:'var(--accent-bone)'}} onClick={() => updateCandidate(c.idx, { status: 'skipped' })}>N</button>
+                        <button className="btn btn--ochre btn--small" onClick={() => updateCandidate(c.idx, { editing: !c.editing, status: c.editing ? 'accepted' : 'pending' })}>
+                          {c.editing ? 'OK' : 'Edit'}
+                        </button>
+                      </>
+                    )}
+                    {c.status === 'accepted' && (
+                      <span style={{fontSize:10,color:'var(--accent-turquoise)',letterSpacing:1}}>ACCEPTED</span>
+                    )}
+                    {c.status === 'skipped' && (
+                      <button className="btn btn--small" style={{fontSize:9,borderColor:'var(--accent-bone)',color:'var(--accent-bone)'}} onClick={() => updateCandidate(c.idx, { status: 'pending' })}>
+                        Undo
+                      </button>
+                    )}
+                    {c.status === 'done' && (
+                      <span style={{fontSize:10,color:'var(--accent-turquoise)',letterSpacing:1}}>INSCRIBED</span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Inscribe button */}
+          {acceptCount > 0 && (
+            <div style={{marginTop:16}}>
+              <button className="btn btn--full" onClick={inscribeAll} disabled={inscribing}>
+                {inscribing ? 'Inscribing...' : `Inscribe All (${acceptCount})`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {result && (
+        <div style={{
+          marginTop:16, padding:12, fontSize:12,
+          color: result.ok ? 'var(--accent-turquoise)' : 'var(--critical)',
+          border: `1px solid ${result.ok ? 'var(--accent-turquoise)' : 'var(--critical)'}`,
+        }}>
+          {result.msg}
+        </div>
+      )}
+
+      <ErrorRegister stderr={stderr} />
+    </div>
+  );
+}
+
+// ── App ──
+
+const VIEWS = [
+  { id: 'today', label: 'Today' },
+  { id: 'week', label: 'Week' },
+  { id: 'add', label: 'Add Task' },
+  { id: 'ingest', label: 'Ingest' },
+  { id: 'block', label: 'Block' },
+  { id: 'context', label: 'Context' },
+];
+
+function Titlebar() {
+  return (
+    <div className="titlebar">
+      <span className="titlebar__label">Anchor</span>
+      <div className="titlebar__controls">
+        <button className="titlebar__btn" onClick={()=>window.anchor.minimize()}>&#x2013;</button>
+        <button className="titlebar__btn" onClick={()=>window.anchor.maximize()}>&#x25A1;</button>
+        <button className="titlebar__btn titlebar__btn--close" onClick={()=>window.anchor.close()}>&#x2715;</button>
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [view, setView] = React.useState('today');
+  const [refreshKey, setRefreshKey] = React.useState(0);
+  React.useEffect(() => {
+    const handler = () => setRefreshKey(k => k + 1);
+    window.addEventListener('focus', handler);
+    return () => window.removeEventListener('focus', handler);
+  }, []);
+  const onNavigate = (id) => { setView(id); setRefreshKey(k => k + 1); };
+  let content;
+  switch (view) {
+    case 'today':   content = <Today key={refreshKey} />; break;
+    case 'week':    content = <Week key={refreshKey} />; break;
+    case 'add':     content = <AddTask onAdded={() => onNavigate('today')} />; break;
+    case 'ingest':  content = <Ingest onDone={() => onNavigate('today')} />; break;
+    case 'block':   content = <Block key={refreshKey} />; break;
+    case 'context': content = <Context key={refreshKey} />; break;
+  }
+  return (
+    <>
+      <Titlebar />
+      <div className="app-layout">
+        <nav className="sidebar">
+          {VIEWS.map(v => (
+            <button key={v.id} className={`sidebar__tab ${view===v.id?'sidebar__tab--active':''}`} onClick={()=>onNavigate(v.id)}>{v.label}</button>
+          ))}
+        </nav>
+        <main className="main-content">{content}</main>
+      </div>
+    </>
+  );
+}
+
+// ── Mount ──
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(React.createElement(App));
+
+  </script>
+</body>
+</html>

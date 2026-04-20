@@ -1,0 +1,14 @@
+:root {
+  --bg-primary: #1a0f0a;
+  --bg-secondary: #2d1810;
+  --bg-panel: #0f0a06;
+  --accent-red: #c0392b;
+  --accent-ochre: #d4820a;
+  --accent-turquoise: #2a7d6e;
+  --accent-cream: #e8d5a3;
+  --accent-bone: #b5a07a;
+  --border: #3d2518;
+  --critical: #e74c3c;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace;
+  --unit: 8px;
+}
